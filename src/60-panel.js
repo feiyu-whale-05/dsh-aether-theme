@@ -95,7 +95,7 @@ function chipsRow(label, options, value, onChange) {
 				return h('button', {
 					key: option.value,
 					className: 'aeth-chip' + (value === option.value ? ' on' : ''),
-					onClick: function () { onChange(option.value); },
+					onClick: function (event) { onChange(option.value, event); },
 				}, option.label);
 			}),
 		),
@@ -901,7 +901,9 @@ function WallpaperTab(cfg, mutate, tick, uploadRef, uploadCategory, setUploadCat
 				{ value: 'css', label: t('mode.css') },
 				{ value: 'image', label: t('mode.image') },
 				{ value: 'video', label: t('mode.video') },
-			], wallpaper.mode, function (value) {
+			], wallpaper.mode, function (value, event) {
+				// 只接受真实用户手势：脚本/插件合成的 click 不改变壁纸模式
+				if (event && event.isTrusted === false) return;
 				mutate(function (draft) { draft.wallpaper.mode = value; }, { wallpaper: true });
 			}),
 			wallpaper.mode === 'css'
@@ -911,7 +913,9 @@ function WallpaperTab(cfg, mutate, tick, uploadRef, uploadCategory, setUploadCat
 						return h('div', {
 							key: name,
 							className: 'aeth-wall' + (wallpaper.cssPreset === name ? ' on' : ''),
-							onClick: function () {
+							onClick: function (event) {
+								// 只接受真实用户手势（见 chipsRow 里的说明）
+								if (event && event.isTrusted === false) return;
 								mutate(function (draft) { draft.wallpaper.cssPreset = name; draft.wallpaper.mode = 'css'; }, { wallpaper: true });
 							},
 							style: { position: 'relative' },
