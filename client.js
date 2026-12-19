@@ -303,7 +303,7 @@ window.__ModuleLoader__.load({
 
 		var PANEL_ID = 'aether-theme';
 		var STORAGE_KEY = 'dsh-aether:prefs:v1';
-		var VERSION = '1.3.2';
+		var VERSION = '1.3.3';
 
 		var A = {
 			ctx: null,
@@ -757,6 +757,7 @@ window.__ModuleLoader__.load({
 				throw error;
 			}).then(function (payload) {
 				A.host.ok = true;
+				A.host.loaded = true;
 				A.host.version = payload.version || VERSION;
 				A.host.wallpapers = Array.isArray(payload.wallpapers) ? payload.wallpapers : [];
 				A.host.diag = payload.diag || null;
@@ -789,6 +790,8 @@ window.__ModuleLoader__.load({
 					pushLog('warn', 'host 配置落后，已保留本地壁纸选择', { mode: previousWall.mode, id: previousWall.id });
 				}
 				migrateBlurOff(A.cfg);
+				// 用 Host 的版本刷新 localStorage 快照，避免下次开机先拿旧快照渲染
+				try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(A.cfg)); } catch (error) { /* ignore */ }
 				return payload;
 			}).catch(function (error) {
 				A.host.ok = false;
@@ -1099,6 +1102,13 @@ window.__ModuleLoader__.load({
 
 		function saveConfig(reason) {
 			if (!A.cfg) return Promise.reject(new Error('no config'));
+			// 本次会话还没成功从 Host 读过状态 → A.cfg 可能只是 localStorage 里的旧快照。
+			// 这时把整包 PUT 回去，会把过期的 wallpaper（例如旧的 css/paper）覆盖掉 Host 上
+			// 用户真正在用的配置。宁可这次保存失败（界面会提示「保存失败」）。
+			if (!A.host.loaded) {
+				pushLog('warn', '尚未从 Host 读取到状态，跳过本次保存', { reason: reason || 'save' });
+				return Promise.reject(new Error('state not loaded from host yet'));
+			}
 			return apiFetch('/api/config', {
 				method: 'PUT',
 				headers: { 'content-type': 'application/json' },
@@ -4985,7 +4995,7 @@ window.__ModuleLoader__.load({
 						return h('button', {
 							key: option.value,
 							className: 'aeth-chip' + (value === option.value ? ' on' : ''),
-							onClick: function () { onChange(option.value); },
+							onClick: function (event) { onChange(option.value, event); },
 						}, option.label);
 					}),
 				),
@@ -5791,7 +5801,9 @@ window.__ModuleLoader__.load({
 						{ value: 'css', label: t('mode.css') },
 						{ value: 'image', label: t('mode.image') },
 						{ value: 'video', label: t('mode.video') },
-					], wallpaper.mode, function (value) {
+					], wallpaper.mode, function (value, event) {
+						// 只接受真实用户手势：脚本/插件合成的 click 不改变壁纸模式
+						if (event && event.isTrusted === false) return;
 						mutate(function (draft) { draft.wallpaper.mode = value; }, { wallpaper: true });
 					}),
 					wallpaper.mode === 'css'
@@ -5801,7 +5813,9 @@ window.__ModuleLoader__.load({
 								return h('div', {
 									key: name,
 									className: 'aeth-wall' + (wallpaper.cssPreset === name ? ' on' : ''),
-									onClick: function () {
+									onClick: function (event) {
+										// 只接受真实用户手势（见 chipsRow 里的说明）
+										if (event && event.isTrusted === false) return;
 										mutate(function (draft) { draft.wallpaper.cssPreset = name; draft.wallpaper.mode = 'css'; }, { wallpaper: true });
 									},
 									style: { position: 'relative' },
