@@ -5,7 +5,7 @@
 
 var PANEL_ID = 'aether-theme';
 var STORAGE_KEY = 'dsh-aether:prefs:v1';
-var VERSION = '1.3.2';
+var VERSION = '1.3.3';
 
 var A = {
 	ctx: null,
@@ -459,6 +459,7 @@ function loadState(retried) {
 		throw error;
 	}).then(function (payload) {
 		A.host.ok = true;
+		A.host.loaded = true;
 		A.host.version = payload.version || VERSION;
 		A.host.wallpapers = Array.isArray(payload.wallpapers) ? payload.wallpapers : [];
 		A.host.diag = payload.diag || null;
@@ -491,6 +492,8 @@ function loadState(retried) {
 			pushLog('warn', 'host 配置落后，已保留本地壁纸选择', { mode: previousWall.mode, id: previousWall.id });
 		}
 		migrateBlurOff(A.cfg);
+		// 用 Host 的版本刷新 localStorage 快照，避免下次开机先拿旧快照渲染
+		try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(A.cfg)); } catch (error) { /* ignore */ }
 		return payload;
 	}).catch(function (error) {
 		A.host.ok = false;
@@ -801,6 +804,13 @@ function defaultConfigFallback() {
 
 function saveConfig(reason) {
 	if (!A.cfg) return Promise.reject(new Error('no config'));
+	// 本次会话还没成功从 Host 读过状态 → A.cfg 可能只是 localStorage 里的旧快照。
+	// 这时把整包 PUT 回去，会把过期的 wallpaper（例如旧的 css/paper）覆盖掉 Host 上
+	// 用户真正在用的配置。宁可这次保存失败（界面会提示「保存失败」）。
+	if (!A.host.loaded) {
+		pushLog('warn', '尚未从 Host 读取到状态，跳过本次保存', { reason: reason || 'save' });
+		return Promise.reject(new Error('state not loaded from host yet'));
+	}
 	return apiFetch('/api/config', {
 		method: 'PUT',
 		headers: { 'content-type': 'application/json' },
