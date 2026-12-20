@@ -303,7 +303,7 @@ window.__ModuleLoader__.load({
 
 		var PANEL_ID = 'aether-theme';
 		var STORAGE_KEY = 'dsh-aether:prefs:v1';
-		var VERSION = '1.3.3';
+		var VERSION = '1.3.4';
 
 		var A = {
 			ctx: null,
@@ -1763,7 +1763,7 @@ window.__ModuleLoader__.load({
 				'.aeth-root .aeth-btn.primary { color: #0b0f16 !important; font-weight: 600; }',
 				'.aeth-root .aeth-btn.danger { color: var(--dsw-alias-state-error-primary, #e06c75) !important; }',
 				'.aeth-root .aeth-chip { color: var(--dsw-alias-label-secondary, #c3c7ce) !important; }',
-				'.aeth-root .aeth-chip.on { color: #0b0f16 !important; }',
+				'.aeth-root .aeth-chip.on { color: var(--aether-accent-ink, #0b0f16) !important; }',
 				'.aeth-root .aeth-tab { color: var(--dsw-alias-label-secondary, #c3c7ce) !important; }',
 				'.aeth-root .aeth-tab.on { color: var(--dsw-alias-label-primary, #e8eaed) !important; }',
 				// 用户消息 markdown 渲染层
@@ -1847,11 +1847,11 @@ window.__ModuleLoader__.load({
 				'.aeth-range { padding:0; accent-color: var(--aether-accent,#7aa2ff); }',
 				'.aeth-btn { padding:6px 12px; border-radius:8px; border:1px solid var(--dsw-alias-border-l2, rgba(255,255,255,.14)); background: var(--dsw-alias-bg-layer-2, rgba(255,255,255,.06)); color: inherit; cursor:pointer; font-size:12px; }',
 				'.aeth-btn:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,.1)); }',
-				'.aeth-btn.primary { background: var(--aether-accent,#7aa2ff); border-color: transparent; color:#0b0f16; font-weight:600; }',
+				'.aeth-btn.primary { background: var(--aether-accent,#7aa2ff); border-color: transparent; color: var(--aether-accent-ink, #0b0f16); font-weight:600; }',
 				'.aeth-btn.danger { color: var(--dsw-alias-state-error-primary,#e06c75); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary,#e06c75) 40%, transparent); }',
 				'.aeth-chips { display:flex; gap:6px; flex-wrap:wrap; }',
 				'.aeth-chip { padding:4px 10px; border-radius:999px; border:1px solid var(--dsw-alias-border-l2, rgba(255,255,255,.12)); background:transparent; color:var(--dsw-alias-label-secondary,#b6bec9); cursor:pointer; font-size:12px; }',
-				'.aeth-chip.on { color:#0b0f16; background: var(--aether-accent,#7aa2ff); border-color:transparent; }',
+				'.aeth-chip.on { color: var(--aether-accent-ink, #0b0f16); background: var(--aether-accent,#7aa2ff); border-color:transparent; }',
 				'.aeth-grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap:10px; }',
 				'.aeth-wall { position:relative; border-radius:10px; overflow:hidden; border:1px solid var(--dsw-alias-border-l2, rgba(255,255,255,.12)); aspect-ratio: 16/10; background:#0b0d12; cursor:pointer; }',
 				'.aeth-wall img, .aeth-wall video { width:100%; height:100%; object-fit:cover; display:block; }',
@@ -3608,6 +3608,14 @@ window.__ModuleLoader__.load({
 				video.src = source;
 				// 只兜底一次，避免 401 → blob 失败 → 再兜底的死循环
 				var recovered = false;
+				var refreshed = false;
+				var fallbackToCss = function (fail) {
+					pushLog('warn', '视频壁纸加载失败，降级为纯 CSS 背景', { url: fail.url, code: fail.code });
+					try { layer.remove(); } catch (error) { /* ignore */ }
+					A.currentWallKey = '';
+					var preset = A.cfg && A.cfg.wallpaper ? A.cfg.wallpaper.cssPreset : 'aurora';
+					swapWallLayer('css', preset || 'aurora');
+				};
 				video.addEventListener('error', function () {
 					var fail = {
 						kind: 'video',
@@ -3625,26 +3633,34 @@ window.__ModuleLoader__.load({
 					if (!recovered && typeof fetch === 'function') {
 						recovered = true;
 						fetchWallpaperBlob(source, 'video').then(function (blobUrl) {
-							if (!blobUrl) {
-								pushLog('warn', '视频壁纸加载失败，降级为纯 CSS 背景', { url: fail.url, code: fail.code });
-								try { layer.remove(); } catch (error) { /* ignore */ }
-								A.currentWallKey = '';
-								var preset = A.cfg && A.cfg.wallpaper ? A.cfg.wallpaper.cssPreset : 'aurora';
-								swapWallLayer('css', preset || 'aurora');
+							if (blobUrl) {
+								pushLog('info', '视频壁纸改走 Blob 通路', { url: fail.url });
+								A.videoBlobUrl = blobUrl;
+								video.src = blobUrl;
+								video.play().catch(function () { /* ignore */ });
 								return;
 							}
-							pushLog('info', '视频壁纸改走 Blob 通路', { url: fail.url });
-							A.videoBlobUrl = blobUrl;
-							video.src = blobUrl;
-							video.play().catch(function () { /* ignore */ });
+							// blob 也不通：多半是媒体令牌过期/失效。刷新一次令牌再试新 URL。
+							if (!refreshed && typeof refreshMediaToken === 'function') {
+								refreshed = true;
+								refreshMediaToken().then(function () {
+									var m = /[?&]id=([^&]+)/.exec(String(source || ''));
+									var fresh = m ? mediaUrl(decodeURIComponent(m[1])) : '';
+									if (fresh && fresh !== source) {
+										pushLog('info', '视频壁纸用新令牌重试', {});
+										video.src = fresh;
+										video.play().catch(function () { /* ignore */ });
+										return;
+									}
+									fallbackToCss(fail);
+								}).catch(function () { fallbackToCss(fail); });
+								return;
+							}
+							fallbackToCss(fail);
 						});
 						return;
 					}
-					pushLog('warn', '视频壁纸加载失败，降级为纯 CSS 背景', { url: fail.url, code: fail.code });
-					try { layer.remove(); } catch (error) { /* ignore */ }
-					A.currentWallKey = '';
-					var preset2 = A.cfg && A.cfg.wallpaper ? A.cfg.wallpaper.cssPreset : 'aurora';
-					swapWallLayer('css', preset2 || 'aurora');
+					fallbackToCss(fail);
 				});
 				var playPromise = video.play();
 				if (playPromise && typeof playPromise.catch === 'function') {
@@ -3682,7 +3698,12 @@ window.__ModuleLoader__.load({
 		function swapWallLayer(kind, source) {
 			var stage = ensureStage();
 			var key = kind + ':' + source;
-			if (A.currentWallKey === key) return;
+			if (A.currentWallKey === key) {
+				// key 相同不一定要重建；但如果当前层已经被移走/销毁（例如上一次加载失败的残余状态），
+				// 再点同一个模式就会永远 early-return —— 表现为「点视频按钮没反应」。
+				var alive = A.layerEls && A.layerEls.length && A.layerEls.every(function (el) { return el.isConnected; });
+				if (alive) return;
+			}
 			var oldLayers = A.layerEls.slice();
 			var layer = buildWallLayer(kind, source);
 			// 切走视频壁纸时清掉陈旧引用：否则 ensureVideoPlaying() 还会对已脱离文档的
