@@ -116,6 +116,14 @@ function buildWallLayer(kind, source) {
 		video.src = source;
 		// 只兜底一次，避免 401 → blob 失败 → 再兜底的死循环
 		var recovered = false;
+		var refreshed = false;
+		var fallbackToCss = function (fail) {
+			pushLog('warn', '视频壁纸加载失败，降级为纯 CSS 背景', { url: fail.url, code: fail.code });
+			try { layer.remove(); } catch (error) { /* ignore */ }
+			A.currentWallKey = '';
+			var preset = A.cfg && A.cfg.wallpaper ? A.cfg.wallpaper.cssPreset : 'aurora';
+			swapWallLayer('css', preset || 'aurora');
+		};
 		video.addEventListener('error', function () {
 			var fail = {
 				kind: 'video',
@@ -133,26 +141,34 @@ function buildWallLayer(kind, source) {
 			if (!recovered && typeof fetch === 'function') {
 				recovered = true;
 				fetchWallpaperBlob(source, 'video').then(function (blobUrl) {
-					if (!blobUrl) {
-						pushLog('warn', '视频壁纸加载失败，降级为纯 CSS 背景', { url: fail.url, code: fail.code });
-						try { layer.remove(); } catch (error) { /* ignore */ }
-						A.currentWallKey = '';
-						var preset = A.cfg && A.cfg.wallpaper ? A.cfg.wallpaper.cssPreset : 'aurora';
-						swapWallLayer('css', preset || 'aurora');
+					if (blobUrl) {
+						pushLog('info', '视频壁纸改走 Blob 通路', { url: fail.url });
+						A.videoBlobUrl = blobUrl;
+						video.src = blobUrl;
+						video.play().catch(function () { /* ignore */ });
 						return;
 					}
-					pushLog('info', '视频壁纸改走 Blob 通路', { url: fail.url });
-					A.videoBlobUrl = blobUrl;
-					video.src = blobUrl;
-					video.play().catch(function () { /* ignore */ });
+					// blob 也不通：多半是媒体令牌过期/失效。刷新一次令牌再试新 URL。
+					if (!refreshed && typeof refreshMediaToken === 'function') {
+						refreshed = true;
+						refreshMediaToken().then(function () {
+							var m = /[?&]id=([^&]+)/.exec(String(source || ''));
+							var fresh = m ? mediaUrl(decodeURIComponent(m[1])) : '';
+							if (fresh && fresh !== source) {
+								pushLog('info', '视频壁纸用新令牌重试', {});
+								video.src = fresh;
+								video.play().catch(function () { /* ignore */ });
+								return;
+							}
+							fallbackToCss(fail);
+						}).catch(function () { fallbackToCss(fail); });
+						return;
+					}
+					fallbackToCss(fail);
 				});
 				return;
 			}
-			pushLog('warn', '视频壁纸加载失败，降级为纯 CSS 背景', { url: fail.url, code: fail.code });
-			try { layer.remove(); } catch (error) { /* ignore */ }
-			A.currentWallKey = '';
-			var preset2 = A.cfg && A.cfg.wallpaper ? A.cfg.wallpaper.cssPreset : 'aurora';
-			swapWallLayer('css', preset2 || 'aurora');
+			fallbackToCss(fail);
 		});
 		var playPromise = video.play();
 		if (playPromise && typeof playPromise.catch === 'function') {
@@ -190,7 +206,12 @@ function buildWallLayer(kind, source) {
 function swapWallLayer(kind, source) {
 	var stage = ensureStage();
 	var key = kind + ':' + source;
-	if (A.currentWallKey === key) return;
+	if (A.currentWallKey === key) {
+		// key 相同不一定要重建；但如果当前层已经被移走/销毁（例如上一次加载失败的残余状态），
+		// 再点同一个模式就会永远 early-return —— 表现为「点视频按钮没反应」。
+		var alive = A.layerEls && A.layerEls.length && A.layerEls.every(function (el) { return el.isConnected; });
+		if (alive) return;
+	}
 	var oldLayers = A.layerEls.slice();
 	var layer = buildWallLayer(kind, source);
 	// 切走视频壁纸时清掉陈旧引用：否则 ensureVideoPlaying() 还会对已脱离文档的
